@@ -1,0 +1,93 @@
+name: Build Retro Launcher
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  art:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate icon and banner artwork
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-pil fonts-dejavu-core
+          cd art && /usr/bin/python3 make_art.py
+      - name: Prepare the CIA config from the YANBF forwarder template
+        run: |
+          curl -fsSL -o yanbf.rsf https://raw.githubusercontent.com/YANBForwarder/YANBF/master/generator/data/build-cia.rsf
+          python3 - <<'PY'
+          import re
+          s = open('yanbf.rsf').read()
+          s = s.replace('$(APP_TITLE)', '"Retro Launcher"').replace('$(APP_PRODUCT_CODE)', '"CTR-H-RLNC"')
+          s = s.replace('$(APP_UNIQUE_ID)', '0xD5A12').replace('$(APP_VERSION_MAJOR)', '1')
+          s = s.replace('Logo                    : Nintendo', 'Logo                    : Homebrew')
+          s = re.sub(r'RomFs:\n\s+RootPath: \$\(APP_ROMFS\)\n\n', '', s)
+          assert '$(' not in s
+          open('cia.rsf', 'w').write(s)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: art
+          path: |
+            icon.png
+            banner.png
+            banner.wav
+            cia.rsf
+
+  build:
+    needs: art
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: art
+          path: .
+      - name: Make sure the 3DS libraries are present
+        run: dkp-pacman -S --noconfirm --needed 3ds-dev
+      - name: Build
+        run: make
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compiled
+          path: |
+            retrolauncher.elf
+            retrolauncher.3dsx
+
+  cia:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: art
+          path: .
+      - uses: actions/download-artifact@v4
+        with:
+          name: compiled
+          path: .
+      - name: Build makerom
+        run: |
+          git clone --depth 1 https://github.com/3DSGuy/Project_CTR.git
+          make -C Project_CTR/makerom deps
+          make -C Project_CTR/makerom
+          sudo cp "$(find Project_CTR -name makerom -type f | head -n1)" /usr/local/bin/makerom
+      - name: Build bannertool
+        run: |
+          git clone --depth 1 https://github.com/carstene1ns/3ds-bannertool.git
+          cmake -S 3ds-bannertool -B bt-build -DCMAKE_BUILD_TYPE=Release
+          cmake --build bt-build
+          sudo cp "$(find bt-build -name bannertool -type f | head -n1)" /usr/local/bin/bannertool
+      - name: Build .cia
+        run: |
+          bannertool makebanner -i banner.png -a banner.wav -o banner.bnr
+          bannertool makesmdh -s "Retro Launcher" -l "Starts your retro games in RetroArch cores" -p "Retro Launcher" -i icon.png -o icon.icn
+          makerom -f cia -o retrolauncher.cia -elf retrolauncher.elf -rsf cia.rsf -icon icon.icn -banner banner.bnr -exefslogo -target t -major 1 -minor 0 -micro 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: retrolauncher-release
+          path: |
+            retrolauncher.cia
+            retrolauncher.3dsx
