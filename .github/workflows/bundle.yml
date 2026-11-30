@@ -1,0 +1,85 @@
+name: Bundle SD card
+on:
+  push:
+    paths:
+      - '.github/workflows/bundle.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq p7zip-full zip
+
+      - name: Wait for the Retro Launcher build to publish its release
+        run: |
+          for i in $(seq 1 50); do
+            if gh release view latest --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null | grep -q '^retrolauncher.cia$'; then echo "release found"; break; fi
+            echo "waiting ($i)"; sleep 30
+          done
+
+      - name: Download every piece
+        run: |
+          mkdir -p dl/nds dl/ntr dl/ra dl/ntrx dl/twl sd/cias sd/retroarch/cores/info
+          gh release download latest --repo "$GITHUB_REPOSITORY" --pattern retrolauncher.cia --dir dl
+          gh run download 46453111948 --repo AmongUSGames/ndslauncher --name ndslauncher-release --dir dl/nds
+          gh release download v1.6.3 --repo YANBForwarder/YANBF --pattern bootstrap.cia --dir dl
+          curl -fsSL -o dl/RetroArch_cia.7z https://buildbot.libretro.com/stable/1.22.2/nintendo/3ds/RetroArch_cia.7z
+          gh release download --repo RocketRobz/NTR_Forwarder --pattern '*nds-bootstrap*.7z' --dir dl/ntr
+          gh release download --repo DS-Homebrew/TWiLightMenu --pattern TWiLightMenu-3DS.7z --dir dl
+          ls -la dl dl/nds dl/ntr
+
+      - name: Assemble the SD card layout
+        run: |
+          7z x -y -odl/ra dl/RetroArch_cia.7z > /dev/null
+          7z x -y -odl/ntrx dl/ntr/*.7z > /dev/null
+          7z x -y -odl/twl dl/TWiLightMenu-3DS.7z '_nds/TWiLightMenu/extras/widescreen.pck' > /dev/null
+          RA=dl/ra/retroarch_cia
+          cp "$RA/cia/retroarch_3ds.cia" sd/cias/RetroArch.cia
+          for c in gambatte mgba fceumm snes9x2010 genesis_plus_gx picodrive pcsx_rearmed mednafen_pce_fast; do
+            cp "$RA/retroarch/cores/${c}_libretro.cia" sd/cias/
+            cp "$RA/retroarch/cores/${c}_libretro.cia" sd/retroarch/cores/
+            cp "$RA/retroarch/cores/info/${c}_libretro.info" sd/retroarch/cores/info/
+          done
+          for d in assets filters overlays remaps cheats; do [ -d "$RA/retroarch/$d" ] && cp -r "$RA/retroarch/$d" sd/retroarch/; done
+          cp dl/bootstrap.cia sd/cias/
+          cp dl/retrolauncher.cia sd/cias/
+          cp dl/nds/ndslauncher.cia sd/cias/
+          cp -r "dl/ntrx/for SD Card root/." sd/
+          mkdir -p sd/_nds/ntr-forwarder
+          cp dl/twl/_nds/TWiLightMenu/extras/widescreen.pck sd/_nds/ntr-forwarder/
+          test -f sd/_nds/ntr-forwarder/sdcard.nds
+          cat > sd/SETUP.txt <<'EOF'
+          3DS retro + DS launcher bundle
+
+          1. Extract this zip onto the root of your 3DS SD card (merge folders when asked).
+          2. On the 3DS open FBI > SD > cias, open the folder menu and choose "Install all CIAs".
+             That installs RetroArch, 8 emulator cores, bootstrap (the DS loader), NDS Launcher and Retro Launcher.
+          3. Copy your games anywhere on the SD card:
+             - DS games (.nds) are listed by NDS Launcher.
+             - GB, GBC, GBA, NES, SNES, Genesis, Master System, Game Gear, 32X, PC Engine and
+               PlayStation / Sega CD (.cue .chd .pbp .iso) games are listed by Retro Launcher.
+          4. Open NDS Launcher or Retro Launcher from the HOME Menu, pick a game, press A.
+
+          Notes
+          - SNES, Sega CD, 32X and PlayStation games need a New 3DS to run well.
+          - PlayStation and Sega CD usually need BIOS files in sd:/retroarch/cores/system.
+          - Press Y in a launcher to rescan after adding games.
+          EOF
+          (cd sd && find . -type f | sort | head -80)
+          du -sh sd
+
+      - name: Zip and publish
+        run: |
+          (cd sd && zip -r -q ../retro-3ds-sd-bundle.zip .)
+          ls -la retro-3ds-sd-bundle.zip
+          gh release delete bundle --yes --cleanup-tag || true
+          gh release create bundle retro-3ds-sd-bundle.zip --title "3DS SD card bundle" --notes "Extract onto the root of the SD card. See SETUP.txt inside." --target "$GITHUB_SHA"
